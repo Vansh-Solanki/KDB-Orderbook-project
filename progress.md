@@ -1,8 +1,8 @@
 # Project Progress Log
 
-**Project:** Real-Time L3 Order Book Reconstruction & Analytics Engine (kdb+/q)
+**Project:** Real-Time L2 Order Book Reconstruction & Analytics Engine (kdb+/q)
 **Symbol:** BTC-USD
-**Data source:** Coinbase `full` WebSocket channel
+**Data source:** Coinbase Advanced Trade WebSocket, `level2` channel
 
 This file tracks task-level progress across all phases. Check items off as you complete them. Update it at the end of each session, not just at phase boundaries, this makes it easy to pick up exactly where you left off.
 
@@ -34,7 +34,49 @@ This file tracks task-level progress across all phases. Check items off as you c
 ---
 
 ## Phase A: Raw Data Collection (Weeks 1-2)
-**Status:** Not started
+
+**Goal:** Get comfortable with Coinbase's real L2 message format by capturing real data. No kdb+/q involved yet, no schema decisions yet, this phase is deliberately just "watch and log."
+
+**Status:** In progress — `collector.py` written and verified live; long logging run underway
+
+### Major scope change (read before continuing)
+
+The original plan targeted the `full` channel (L3, order-level: `received`/`open`/`match`/`done`/`change`) on Coinbase's legacy Exchange WebSocket. Investigation before starting A.1 found:
+
+- `full` and `level3` both require authentication via the legacy key/secret/passphrase (HMAC) scheme
+- Coinbase deprecated all legacy API keys for retail accounts on **Feb 5, 2025** — this key style can no longer be generated
+- Only CDP-style keys (JSON `name` + Ed25519 `privateKey`, JWT auth) are available now, and they only authenticate against the **Advanced Trade** API, which tops out at the `level2` channel (aggregated price-level book: `price_level`/`new_quantity`/`side`, no `order_id`)
+- Confirmed via Coinbase docs: this is **not a pricing/subscription tier issue**, L2 and L3 are both free — the blocker is purely that the legacy auth pathway required for L3 no longer issues new keys to retail accounts
+
+**Decision:** pivot the whole project from L3 to L2 order book reconstruction. Core skills (q reconstruction logic, q-sql analytics, disk persistence) are unaffected. Roadmap updated accordingly (see `kdb_orderbook_project_roadmap.md`).
+
+### Task status
+
+- [x] **A.0** *(new task)* Generate Coinbase CDP API key — done. Permission confirmed as **View-only** via portal.cdp.coinbase.com (no trading/transfer capability possible with this key)
+- [x] **A.1** Read `level2` channel docs (snapshot / l2update structure) — written up in `phase-a-collector/notes.md` from live-observed messages
+- [x] **A.2** Write `collector.py`: JWT auth (PyJWT + EdDSA/Ed25519) + WebSocket connect + subscribe to `level2` for `BTC-USD` — working, verified against live feed
+- [x] **A.3** Print raw messages to console — `--print` flag, confirmed live snapshot + update messages received
+- [x] **A.4** Catalog real snapshot/update examples — see `phase-a-collector/notes.md` (envelope shape, `snapshot` vs `update` event types, `new_quantity`-is-absolute-not-delta convention, `subscriptions` ack message)
+- [x] **A.5** Switch to JSON Lines logging — `--out` flag, one raw JSON message per line
+- [ ] **A.6** Run logger for 1-2+ hours — **in progress**, background run started 2026-08-17 targeting `phase-a-collector/data/level2.jsonl`, `--seconds 7200` (2h)
+- [ ] **A.7** Inspect log (message count, size, sequence gaps) — pending A.6 completion
+- [ ] **A.8** *(optional)* Cross-check against REST snapshot
+- [ ] **A.9** Push `phase-a-collector/` to GitHub (code + notes only, not the `.jsonl` data or the key)
+
+### Decisions locked in for `collector.py` (before writing code)
+
+- **JWT library:** PyJWT with the `cryptography` extra (`pip install "pyjwt[crypto]"`), not hand-rolled signing
+- **Credential storage:** keep the CDP key as the raw `cdp_api_key.json` file (not split into separate env vars), gitignored from the first commit
+- **Symbol scope:** `product_ids` passed as a list from the start, so adding symbols beyond `BTC-USD` later is a one-line change, not a refactor
+- **JWT lifetime:** confirmed understanding that the JWT (120s validity) authenticates the one-time subscribe handshake only, not the ongoing streamed connection, no refresh logic needed for a long-running single connection
+
+**Notes / blockers:**
+- Security note: the CDP key JSON was pasted into chat during setup discussion. Permission is View-only so risk is low, but the key should still be regenerated/rotated once Phase A is stable, to avoid relying on a credential that touched a third-party chat interface.
+- `.gitignore` for this phase must cover: `*.jsonl`, `.env`, `cdp_api_key.json` — done, verified with `git add -n` that only `collector.py`/`notes.md` would be staged from `phase-a-collector/`.
+- On-wire format differs slightly from doc naming: the subscribed channel is `level2` but the payload's `channel` field comes back as `l2_data`, and the doc's "l2update" is just `"type": "update"` on the wire. Full details in `phase-a-collector/notes.md`.
+- `cdp_api_key.json` sits at the project root (not inside `phase-a-collector/`); `collector.py --key` defaults to `../cdp_api_key.json` relative to the script.
+
+---
 
 ## Phase B: q Schema Design + Batch Reconstruction (Weeks 3-5)
 **Status:** Not started
@@ -53,4 +95,5 @@ Add a short entry each time you work on the project, keeps a running history of 
 
 | Date | Task(s) worked on | Outcome | Next step |
 |------|-------------------|---------|-----------|
-| 2026-08-16 | Phase 0: environment verification (Python/pip/q in WSL) | Done. Installed python3-pip and python3.14-venv via apt (sudo), created project venv `.venv/`, installed websocket-client + requests, confirmed q runs with `QHOME=/home/vansh/.kx` set, ran `phase0_check.py` clean | Start Phase A: raw data collection (Coinbase `full` WebSocket channel) |
+| 2026-08-16 | Phase 0: environment verification (Python/pip/q in WSL) | Done. Installed python3-pip and python3.14-venv via apt (sudo), created project venv `.venv/`, installed websocket-client + requests, confirmed q runs with `QHOME=/home/vansh/.kx` set, ran `phase0_check.py` clean | Start Phase A: raw data collection |
+| 2026-08-17 | Phase A: discovered `full`/L3 channel requires deprecated legacy auth; pivoted project to `level2`/L2; generated CDP API key (View-only, confirmed); locked in collector.py design decisions (PyJWT, JSON file as-is, list-based product_ids) | Roadmap and progress docs updated to reflect L2 pivot. Credentials ready. | Write and test `collector.py` against live Coinbase `level2` feed |

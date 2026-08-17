@@ -1,10 +1,12 @@
-# Real-Time L3 Order Book Reconstruction & Analytics Engine (kdb+/q)
+# Real-Time L2 Order Book Reconstruction & Analytics Engine (kdb+/q)
 
 **Project owner:** Vansh
-**Data source:** Coinbase `full` WebSocket channel (L3, order-level events)
+**Data source:** Coinbase Advanced Trade WebSocket, `level2` channel (L2, aggregated price-level events)
 **Symbol:** BTC-USD
 **Time budget:** a few hours/week (realistic timeline: 2-3 months)
 **Core principle:** Phase A-C is the complete, resume-worthy deliverable. Phase D is a stretch goal, not a requirement.
+
+> **Revision note (Aug 2026):** This roadmap originally targeted the `full` channel (L3, order-level events: `received`/`open`/`match`/`done`/`change`) on Coinbase's legacy Exchange WebSocket. That channel requires the legacy key/secret/passphrase (HMAC) authentication scheme, which Coinbase deprecated for all retail accounts on Feb 5, 2025. Only CDP-style keys (JWT auth) can now be generated, and those only reach the Advanced Trade `level2` channel, aggregated price-level depth, no individual `order_id`s. The project has been pivoted accordingly. The core skills being built (q reconstruction logic, q-sql analytics, disk persistence) are unaffected; only the granularity of the source data changed. See `phase-a-collector/` notes for full details.
 
 ---
 
@@ -19,54 +21,55 @@
 
 ## Phase 0: Environment Verification (do this first, before anything else)
 
-- [ ] **0.1** Check Python is installed: `python3 --version` (need 3.8+)
-- [ ] **0.2** Check pip works: `pip3 --version`
-- [ ] **0.3** Install websocket client library: `pip3 install websocket-client requests`
-- [ ] **0.4** Verify q still runs correctly: open WSL, run `/home/vansh/.kx/bin/q`, confirm you get a `q)` prompt
-- [ ] **0.5** Decide where Python will run: **recommended to run Python inside WSL** (not Windows-side Python), so that later when we connect Python to q via IPC, both processes are in the same environment and there's no cross-OS networking complexity to debug
-- [ ] **0.6** If running Python inside WSL, confirm: `python3 -m pip --version` works inside your WSL terminal (separate from any Windows Python install)
+- [x] **0.1** Check Python is installed: `python3 --version` (need 3.8+)
+- [x] **0.2** Check pip works: `pip3 --version`
+- [x] **0.3** Install websocket client library: `pip3 install websocket-client requests`
+- [x] **0.4** Verify q still runs correctly: open WSL, run `/home/vansh/.kx/bin/q`, confirm you get a `q)` prompt
+- [x] **0.5** Decide where Python will run: **recommended to run Python inside WSL** (not Windows-side Python), so that later when we connect Python to q via IPC, both processes are in the same environment and there's no cross-OS networking complexity to debug
+- [x] **0.6** If running Python inside WSL, confirm: `python3 -m pip --version` works inside your WSL terminal (separate from any Windows Python install)
 
 **Definition of Done:** You can run a Python script from inside WSL that imports `websocket` and `requests` without errors.
 
-**If stuck:** message Claude with the exact error output from whichever step failed.
+**Status: Complete.** See `progress.md` for full notes (venv setup, QHOME requirement, etc.)
 
 ---
 
 ## Phase A: Raw Data Collection (Weeks 1-2)
 
-**Goal:** Get comfortable with Coinbase's real L3 message format by capturing real data. No kdb+/q involved yet, no schema decisions yet, this phase is deliberately just "watch and log."
+**Goal:** Get comfortable with Coinbase's real L2 message format by capturing real data. No kdb+/q involved yet, no schema decisions yet, this phase is deliberately just "watch and log."
 
-- [ ] **A.1** Read Coinbase Advanced Trade WebSocket docs for the `full` channel message types: `received`, `open`, `done`, `match`, `change`
-- [ ] **A.2** Write a minimal Python script that connects to Coinbase's public WebSocket feed and subscribes to the `full` channel for `BTC-USD`
+- [x] **A.0** *(new)* Generate a Coinbase CDP API key (View-only permission) via portal.cdp.coinbase.com. Confirm permission scope shows View/Read-only.
+- [ ] **A.1** Read Coinbase Advanced Trade WebSocket docs for the `level2` channel message types: `snapshot`, `l2update`
+- [ ] **A.2** Write a minimal Python script that connects to `wss://advanced-trade-ws.coinbase.com`, authenticates with a JWT generated from the CDP key (PyJWT, signed at subscribe time), and subscribes to the `level2` channel for `BTC-USD`
 - [ ] **A.3** Print incoming messages to console first, just to see them live, before writing anything to disk
-- [ ] **A.4** Manually identify, from real live messages: what does a `received` message look like? An `open`? A `match`? A `done`? Note the fields present in each (order_id, price, size, side, sequence number, timestamp)
+- [ ] **A.4** Manually identify, from real live messages: what does the initial `snapshot` look like? An `l2update`? Note the fields present in each (`price_level`/`price`, `new_quantity`/`new_size`, `side`, `sequence_num`)
 - [ ] **A.5** Modify the script to log every message as a line of JSON into a file (JSON Lines format, one JSON object per line)
 - [ ] **A.6** Run the logger for at least 1-2 hours continuously. Let it run in the background while you do other things
-- [ ] **A.7** After the run, inspect the log file: how many messages? What's the file size? Are the sequence numbers (`sequence` field) continuous, or do you see gaps? (Gaps are normal and expected, note them, don't panic)
-- [ ] **A.8** Separately, fetch a one-time REST snapshot of the order book from Coinbase's snapshot endpoint and save it. This will later be your "known-good starting state" to reconstruct from
-- [ ] **A.9** Push this Python collector script (not the data itself, logs can get large, add a `.gitignore` for `*.jsonl` or similar) to GitHub under a `phase-a-collector/` folder
+- [ ] **A.7** After the run, inspect the log file: how many messages? What's the file size? Are the sequence numbers continuous, or do you see gaps? (Gaps are normal and expected, note them, don't panic)
+- [ ] **A.8** *(optional, lower priority than before)* Cross-check your logged `snapshot` message against a one-time REST snapshot of the order book from Coinbase's public snapshot endpoint. Less critical than in the L3 plan since `level2`'s own snapshot message already is ground truth at t=0.
+- [ ] **A.9** Push this Python collector script (not the data itself, logs can get large, add a `.gitignore` for `*.jsonl`, `.env`, and `cdp_api_key.json`) to GitHub under a `phase-a-collector/` folder
 
-**Definition of Done:** You have a real multi-hour log file of raw Coinbase L3 messages on disk, plus one REST snapshot, and you can explain in your own words what a `received` → `open` → `match`/`change` → `done` sequence looks like for a single order.
+**Definition of Done:** You have a real multi-hour log file of raw Coinbase `level2` messages on disk, and you can explain in your own words how a `snapshot` plus a stream of `l2update`s reconstructs a live order book.
 
-**If stuck:** common issues here are WebSocket disconnects (note when/why), malformed JSON parsing, or not finding the right channel name in docs, message Claude with which of these it is.
+**If stuck:** common issues here are JWT signing errors (wrong algorithm for your key type), WebSocket disconnects (note when/why), malformed JSON parsing, message Claude with which of these it is.
 
 ---
 
 ## Phase B: q Schema Design + Batch Reconstruction (Weeks 3-5)
 
-**Goal:** Replay your Phase A log file through q logic that reconstructs the order book state, order by order. This is the intellectual core of the project.
+**Goal:** Replay your Phase A log file through q logic that reconstructs the order book state, price level by price level. This is the intellectual core of the project.
 
-- [ ] **B.1** Design the q table schema for individual order-level events (columns like: time, order_id, side, price, size, event_type, sequence)
-- [ ] **B.2** Design a second table/structure representing **current live order state** (which orders are currently open, at what price/size), this is what actually gets mutated as events are applied
-- [ ] **B.3** Write a q function that takes one parsed event (received/open/match/change/done) and correctly applies it to the live order state table
+- [ ] **B.1** Design the q table schema for individual book events (columns like: time, side, price, size, sequence)
+- [ ] **B.2** Design a second table/structure representing **current live book state** (price levels currently resting, with their aggregate size), this is what actually gets mutated as events are applied
+- [ ] **B.3** Write a q function that takes one parsed `l2update` change and correctly applies it to the live book state table (upsert the level if `new_size` > 0, remove it if `new_size` = 0)
 - [ ] **B.4** Write a small Python (or q) script to read your Phase A JSON Lines log file and feed each event, in order, into your q reconstruction function
-- [ ] **B.5** After replaying the full log, compare your reconstructed book state against the REST snapshot you saved in A.8 (adjusted for the sequence number the snapshot corresponds to), do they match?
-- [ ] **B.6** Debug discrepancies. This step will likely take longer than you expect, budget real time here. Common causes: applying events out of order, mishandling `change` messages, off-by-one sequence handling
+- [ ] **B.5** After replaying the full log, compare your reconstructed book state against a REST snapshot taken near the end of your log window, do they match?
+- [ ] **B.6** Debug discrepancies. This step will likely take longer than you expect, budget real time here. Common causes: applying events out of order, mishandling the "0 means remove" convention, off-by-one sequence handling
 - [ ] **B.7** Once reconstruction is verified correct, push this to GitHub under `phase-b-reconstruction/`
 
 **Definition of Done:** You can run your q reconstruction logic against a saved log file and produce a book state that matches (or very closely matches, with explainable differences) a real Coinbase snapshot.
 
-**If stuck:** this is the hardest phase. When you message Claude, include: which event type is misbehaving, a specific price level where your state diverges from the snapshot, and the sequence of events you applied to get there.
+**If stuck:** this is the hardest phase. When you message Claude, include: a specific price level where your state diverges from the snapshot, and the sequence of events you applied to get there.
 
 ---
 
@@ -80,7 +83,7 @@
 - [ ] **C.4** Persist your reconstructed historical state to disk as a splayed table (not just keeping it in memory)
 - [ ] **C.5** Export a sample of results (BBO over time, spread over time, imbalance over time) to CSV or via PyKX into Python
 - [ ] **C.6** In Python/Jupyter, plot: mid-price over time, spread over time, imbalance vs subsequent price movement
-- [ ] **C.7** Write a short README summarizing what you built, what you found (even simple observations count, e.g., "spread widens during X condition"), and how to run it
+- [ ] **C.7** Write a short README summarizing what you built, what you found (even simple observations count, e.g., "spread widens during X condition"), and how to run it. Note the L3→L2 pivot and why, this is a legitimate engineering decision to explain, not something to hide.
 - [ ] **C.8** Push to GitHub under `phase-c-analytics/`, this completes your core deliverable
 
 **Definition of Done:** You have a working pipeline from raw log to disk-persisted historical table to a Python notebook with real charts and at least one written observation about the data.
@@ -98,7 +101,7 @@ Only start this if Phase C is fully done and you still have energy/time for the 
 - [ ] **D.3** Modify your Phase A Python WebSocket client to, instead of just logging to a file, also push each event live into q via an IPC handle
 - [ ] **D.4** Reuse your Phase B reconstruction logic as the live `upd` handler in q
 - [ ] **D.5** Add a `.z.ts` timer to periodically flush live state to disk
-- [ ] **D.6** Add basic reconnect logic for both the WebSocket connection and the IPC handle
+- [ ] **D.6** Add basic reconnect logic for both the WebSocket connection (including fresh JWT generation on reconnect) and the IPC handle
 - [ ] **D.7** Let it run live for a real stretch of time (a few hours minimum) and confirm data collected matches what batch mode would have produced
 - [ ] **D.8** Push to GitHub under `phase-d-live-pipeline/`
 

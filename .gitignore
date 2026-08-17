@@ -2,3 +2,6 @@
 __pycache__/
 *.pyc
 *.log
+*.jsonl
+.env
+cdp_api_key.json
