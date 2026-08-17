@@ -37,7 +37,7 @@ This file tracks task-level progress across all phases. Check items off as you c
 
 **Goal:** Get comfortable with Coinbase's real L2 message format by capturing real data. No kdb+/q involved yet, no schema decisions yet, this phase is deliberately just "watch and log."
 
-**Status:** Data collection + verification complete (A.0-A.8 done). Only A.9 (push) remains, held pending explicit go-ahead.
+**Status:** Complete. All tasks A.0-A.9 done.
 
 ### Major scope change (read before continuing)
 
@@ -64,7 +64,7 @@ The original plan targeted the `full` channel (L3, order-level: `received`/`open
   - Event breakdown: 1 `snapshot`, 132,869 `update`, 1 unlabeled (`subscriptions` ack, no `type` field — expected, see notes.md)
   - **Sequence numbers: 0 → 132870, fully contiguous, zero gaps** over the full 2h run — no dropped messages, no reconnects needed
 - [x] **A.8** *(optional)* Cross-check against REST snapshot — done, sanity-level only (not exact reconciliation, that's Phase B's job). Hit public unauthenticated REST endpoint `GET https://api.exchange.coinbase.com/products/BTC-USD/book?level=1` a few hours after the log ended: returned BTC-USD best bid/ask in the same general price band as the tail of the log (~63.3-63.9k), same `price`/`size` semantics as the WS stream. Confirms the feed is real, correctly-scoped BTC-USD market data, not stale/mock.
-- [ ] **A.9** Push `phase-a-collector/` to GitHub (code + notes only, not the `.jsonl` data or the key) — **held per user instruction, do not push yet** (switched to auto-edit mode but explicitly asked not to push)
+- [x] **A.9** Push `phase-a-collector/` to GitHub (code + notes only, not the `.jsonl` data or the key) — pushed, commit `8fb2629`
 
 ### Decisions locked in for `collector.py` (before writing code)
 
