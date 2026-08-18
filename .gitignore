@@ -5,3 +5,4 @@ __pycache__/
 *.jsonl
 .env
 cdp_api_key.json
+phase-b-reconstruction/data/

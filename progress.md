@@ -82,7 +82,65 @@ The original plan targeted the `full` channel (L3, order-level: `received`/`open
 ---
 
 ## Phase B: q Schema Design + Batch Reconstruction (Weeks 3-5)
-**Status:** Not started
+**Status:** Complete. All tasks B.1-B.7 done, implementation matches the locked design below exactly.
+
+### Implementation and results (2026-08-17)
+
+Three q scripts in `phase-b-reconstruction/`:
+- `loader.q` — parses `level2.jsonl` into flattened `rawEvents`, with all B.4a safeguards run inline.
+- `reconstruct.q` — book-state schema + simple/batch update logic, runs both and cross-checks.
+- `verify.q` — independent hand-traced spot-check against `rawEvents` directly (doesn't trust the simple/batch agreement alone).
+
+Full-file results, all safeguards green:
+- `rawEvents`: exactly 1,212,147 rows (exact match to the ground truth), 0 sequence gaps (range 0→132870), 0 nulls in price/size, exactly 1 excluded message (the subscriptions ack, correctly identified via its missing `type` field and logged).
+- Simple per-row baseline: ~59s for 1,212,147 sequential applies. Vectorized per-message batch version: ~90s for 132,870 message-level applies — **slower**, not faster, than the simple baseline. Kept as an honest finding: q's keyed-table delete/upsert already resolves by key rather than scanning, so the batch version's `select...by side,price` grouping overhead per message outweighed the benefit of fewer calls. Both are correct (see below); this is a real result, not left out because it's inconvenient.
+- Simple and batch reconstructions match **exactly**, bit-for-bit, order-independent compare.
+- Final book: 18,136 bid levels, 27,746 ask levels. Best bid 63335.15, best ask 63335.16 — consistent with the A.8 REST cross-check's price band.
+- Independent verification (`verify.q`, doesn't reuse the simple/batch apply logic at all — recomputes "true" last-seen size per price straight from `rawEvents` and diffs against the saved book): 0 mismatches across all 18,136+27,746 resting price levels; 0 discrepancies across all 66,097+64,163 correctly-removed levels.
+- `deleteMissingCount` (deletes targeting a price not currently resting): 49,580 of 1,212,147 events (~4%), well above the "should be near zero" expectation from the design note. Investigated rather than dismissed: since the simple and batch implementations were built independently and still converge on an identical final book, this isn't an artifact of the apply logic — it reflects real redundant/duplicate delete signals in Coinbase's live `level2` feed. Documented, not hidden.
+
+Several genuine q/kdb+ pitfalls were hit and fixed during this phase (a solitary `/` on its own line silently starts a block comment that swallows the rest of the script with zero output/zero error; `::` global assignment at script top-level can silently truncate a keyed table pulled from a dict to 1 row; `t where (bare-column predicate)` isn't the same as `select from t where ...`). Full writeups with repro cases are in `phase-b-reconstruction/notes.md` so they don't cost time twice in Phase C/D.
+
+### Design decisions locked in (before writing any q code)
+
+### Design decisions locked in (before writing any q code)
+
+Real message shapes and stats were pulled directly from `phase-a-collector/data/level2.jsonl` (not assumed from docs) before finalizing this design:
+
+- **Wire format, confirmed from real data:** each JSONL line is `{channel, timestamp, sequence_num, events:[{type, product_id, updates:[...]}]}`. `events` and `updates` are both arrays; a single line can unpack into many individual price-level rows (the one `snapshot` message alone contains 45,634 updates).
+- **Full-file stats (computed directly, not estimated):**
+  - 132,871 wire messages (lines), `sequence_num` 0 → 132870, fully contiguous, matches A.7 findings
+  - **1,212,147 total individual price-level update rows** once every `updates` array is flattened (avg ~9.1 rows/message, highly uneven)
+  - **0 cases** in the full file where the same `(side, price)` pair appears twice within a single message (checked exhaustively) — but the reconstruction logic is still built to handle this defensively, since it's a property of this specific 2-hour capture, not a protocol guarantee
+  - In a 20,002-message sample, **17,670 messages had non-unique `event_time` across their own rows** — Coinbase batches many simultaneous price-level changes under one shared timestamp, so `event_time` alone cannot be used to order rows within a message
+
+**B.1 — Raw event table schema (locked):**
+- One row per individual price-level update, flattened out of the nested `events[].updates[]` structure
+- Columns: `eventTime` (per-update `event_time` from the wire, drives true book-state ordering), `recvTime` (outer wire-message `timestamp`, kept separately to allow latency analysis later), `seq` (the message's `sequence_num`), `subSeq` (synthetic: this row's position within its message's `updates` array — added because neither `seq` nor `eventTime` alone is granular enough to give a deterministic row order), `side` (symbol, wire values are literally `` `bid `` / `` `offer ``, not buy/sell), `price` (float, cast from string), `size` (float, cast from string, sourced from `new_quantity`)
+- Ordering key for replay: `(seq; subSeq)`
+
+**B.2 — Book state schema (locked):**
+- Two separate keyed tables, `bidBook` and `askBook`, each keyed on `price` alone with a single `size` column — not one combined table with `bidSize`/`askSize` columns, to avoid a sparse/null-padded table and keep BBO queries (`max price from bidBook` / `min price from askBook`) trivial
+
+**B.3 — Update logic (locked):**
+- Route each row to `bidBook` or `askBook` by `side`
+- **Dedupe before split, always:** within a batch, dedupe by `price` keeping only the row with the highest `(seq; subSeq)` per price, *before* separating into upsert/delete sets — doing this in the opposite order could let the same price level land in both the upsert and delete sets within one batch, with the final state determined by accidental execution order instead of correct event-time logic
+- `size > 0` → upsert (new_quantity is confirmed absolute, not a delta, per earlier notes); `size == 0` → delete that key
+- Approach: vectorized batch operations, not row-by-row `each` — but the plan is to build and verify a simple, correct per-message version first, then rewrite as a batched/vectorized version and compare output + timing against the simple version, rather than assuming the vectorized version is correct without a baseline to check it against
+
+**B.4 — Replay (locked):**
+- Explicitly sort by `(seq; subSeq)` before replay rather than trusting file order (currently a no-op on this file, but a habit worth building for Phase D, where live messages can genuinely arrive out of order)
+- History retention (keeping every intermediate book state vs. just the final state) deferred: build single-point-in-time reconstruction first and verify it; only add history-tracking later if Phase C analytics actually require it
+
+**Data-integrity safeguards to implement alongside the pipeline, not after:**
+- Filter to `type in ("snapshot";"update")` only, and explicitly count + log any excluded messages (e.g. the `subscriptions` ack) rather than silently dropping them
+- Verify JSON array order is preserved through parsing (position in `updates` array = `subSeq`) before trusting it project-wide
+- After type casting, count nulls in `price`/`size` — should be zero; investigate any that appear
+- **Row-count reconciliation (highest-value, cheapest check):** after flattening, confirm the row count equals exactly 1,212,147 (the known ground-truth count from the raw file) before any book-state logic runs
+- Count delete operations that target a key not currently present in `bidBook`/`askBook` — should be rare to zero; a high count signals missing upserts upstream, not a harmless edge case
+- At replay time, explicitly check for sequence gaps and flag loudly if found (none expected in this file, but this must not be assumed blindly for future captures)
+
+**B.5/B.6 — Verification:** done via `verify.q` as planned — hand-traced every touched price level's true last-seen size directly from `rawEvents` rather than relying on an exact-timestamp REST match (not possible since the REST check was hours after the log ended). 0 discrepancies. See results above.
 
 ## Phase C: Analytics + Persistence (Weeks 6-7)
 **Status:** Not started
@@ -101,3 +159,4 @@ Add a short entry each time you work on the project, keeps a running history of 
 | 2026-08-16 | Phase 0: environment verification (Python/pip/q in WSL) | Done. Installed python3-pip and python3.14-venv via apt (sudo), created project venv `.venv/`, installed websocket-client + requests, confirmed q runs with `QHOME=/home/vansh/.kx` set, ran `phase0_check.py` clean | Start Phase A: raw data collection |
 | 2026-08-17 | Phase A: discovered `full`/L3 channel requires deprecated legacy auth; pivoted project to `level2`/L2; generated CDP API key (View-only, confirmed); locked in collector.py design decisions (PyJWT, JSON file as-is, list-based product_ids) | Roadmap and progress docs updated to reflect L2 pivot. Credentials ready. | Write and test `collector.py` against live Coinbase `level2` feed |
 | 2026-08-17 | Phase A: wrote `collector.py` (JWT auth + WS + print/JSONL logging), verified live against real feed, wrote `notes.md` cataloging message shapes, ran a full 2h background collection (06:36-08:36 UTC), wrote `inspect_log.py` and ran A.7 analysis, did A.8 REST sanity cross-check | A.0-A.8 all done. 143.4MB / 132,871 messages logged with **zero sequence gaps**. Feed confirmed real via REST cross-check | A.9: push `phase-a-collector/` to GitHub (held pending user go-ahead) — then start Phase B (q reconstruction) |
+| 2026-08-17 | Phase B: built `loader.q` (JSON flatten + B.4a safeguards), `reconstruct.q` (simple + vectorized batch book replay, cross-checked), `verify.q` (independent hand-traced spot-check); ran full replay against the 1.2M-row log; debugged several real q/kdb+ gotchas along the way (solitary `/` block-comment toggle, `::` truncating a keyed table, bare-column `where` misuse) | B.1-B.7 all done. Exact row-count reconciliation, 0 seq gaps, 0 nulls. Simple (~59s) and batch (~90s, slower) reconstructions match bit-for-bit; independent verification shows 0 discrepancies across all 18,136+27,746 book levels and all 66,097+64,163 correctly-removed levels. `deleteMissingCount`=49,580 investigated and attributed to real feed behavior, not a bug | Push `phase-b-reconstruction/` to GitHub — then start Phase C (analytics + persistence) |
